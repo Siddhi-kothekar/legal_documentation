@@ -1,0 +1,24 @@
+{
+  "model_type": "english_g2",
+  "detection_network": "craft",
+  "recognition_network": "english_g2",
+  "training_data": 0,
+  "image_width": 1024,
+  "split_method": "adaptive",
+  "preprocessing": {
+    "adaptive_threshold": true,
+    "denoising": true,
+    "contrast_enhancement": true,
+    "padding": 20
+  },
+  "ocr_params": {
+    "paragraph": false,
+    "batch_size": 4,
+    "min_size": 10,
+    "width_ths": 0.7,
+    "height_ths": 0.7,
+    "ycenter_ths": 0.5,
+    "x_ths": 1.0,
+    "slope_ths": 0.1
+  }
+}
