@@ -12,6 +12,7 @@ import sqlite3
 import hashlib
 import sys
 import re
+from legal_parser import LegalDocumentParser
 
 app = Flask(__name__)
 app.config['UPLOAD_FOLDER'] = 'uploads'
@@ -36,6 +37,9 @@ def init_db():
 
 # Initialize database on startup
 init_db()
+
+# Initialize legal document parser
+legal_parser = LegalDocumentParser()
 
 # Store processed images and their data
 images_data = {}
@@ -87,27 +91,127 @@ def cache_result(filepath, result):
     conn.commit()
     conn.close()
 
+def deskew_image(image):
+    """Correct skew in the image"""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    gray = cv2.bitwise_not(gray)
+    coords = np.column_stack(np.where(gray > 0))
+    angle = cv2.minAreaRect(coords)[-1]
+    if angle < -45:
+        angle = 90 + angle
+    (h, w) = image.shape[:2]
+    center = (w // 2, h // 2)
+    M = cv2.getRotationMatrix2D(center, angle, 1.0)
+    rotated = cv2.warpAffine(image, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    return rotated
+
+def remove_lines(image):
+    """Remove horizontal and vertical lines"""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
+
+    # Remove horizontal lines
+    horizontal_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (40, 1))
+    remove_horizontal = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, horizontal_kernel, iterations=2)
+    cnts = cv2.findContours(remove_horizontal, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cnts = cnts[0] if len(cnts) == 2 else cnts[1]
+    for c in cnts:
+        cv2.drawContours(thresh, [c], -1, (0,0,0), 2)
+
+    # Remove vertical lines
+    vertical_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 40))
+    remove_vertical = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, vertical_kernel, iterations=2)
+    cnts = cv2.findContours(remove_vertical, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cnts = cnts[0] if len(cnts) == 2 else cnts[1]
+    for c in cnts:
+        cv2.drawContours(thresh, [c], -1, (0,0,0), 2)
+
+    # Invert and convert back to BGR
+    result = cv2.bitwise_not(thresh)
+    return cv2.cvtColor(result, cv2.COLOR_GRAY2BGR)
+
 def preprocess_image(image):
-    """Enhanced image preprocessing for better OCR"""
+    """Enhanced image preprocessing - copied from original working app.py"""
     # Convert to grayscale
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    
+    # Deskew the image
+    deskewed = deskew_image(image)
+    
+    # Remove lines
+    no_lines = remove_lines(deskewed)
     
     # Apply bilateral filter to preserve edges while reducing noise
     blurred = cv2.bilateralFilter(gray, 9, 75, 75)
     
-    # Apply adaptive thresholding
-    thresh = cv2.adaptiveThreshold(blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
+    # Apply multiple adaptive thresholding
+    thresh1 = cv2.adaptiveThreshold(blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
                                   cv2.THRESH_BINARY, 11, 2)
+    thresh2 = cv2.adaptiveThreshold(blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
+                                  cv2.THRESH_BINARY, 21, 4)
+    thresh3 = cv2.adaptiveThreshold(blurred, 255, cv2.ADAPTIVE_THRESH_MEAN_C, 
+                                  cv2.THRESH_BINARY, 11, 2)
+    
+    # Combine thresholded images
+    combined = cv2.bitwise_and(thresh1, thresh2)
+    combined = cv2.bitwise_and(combined, thresh3)
     
     # Apply morphological operations
     kernel = np.ones((2,2), np.uint8)
-    opening = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel, iterations=1)
+    opening = cv2.morphologyEx(combined, cv2.MORPH_OPEN, kernel, iterations=1)
     closing = cv2.morphologyEx(opening, cv2.MORPH_CLOSE, kernel, iterations=1)
     
-    return closing
+    # Apply CLAHE
+    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8,8))
+    enhanced = clahe.apply(closing)
+    
+    # Apply sharpening
+    kernel_sharp = np.array([[-1,-1,-1], [-1,9,-1], [-1,-1,-1]])
+    sharpened = cv2.filter2D(enhanced, -1, kernel_sharp)
+    
+    # Apply noise reduction
+    denoised = cv2.fastNlMeansDenoising(sharpened)
+    
+    return cv2.cvtColor(denoised, cv2.COLOR_GRAY2BGR)
+
+def correct_ocr_errors(text):
+    """Correct common OCR errors using dictionary and context"""
+    corrections = {
+        'teh': 'the',
+        'adn': 'and',
+        'th e': 'the',
+        't he': 'the',
+        'wi th': 'with',
+        'wit h': 'with',
+        'fo r': 'for',
+        'f or': 'for',
+        'yo u': 'you',
+        'y ou': 'you',
+        'tha t': 'that',
+        'th at': 'that',
+        'hav e': 'have',
+        'ha ve': 'have',
+        'thi s': 'this',
+        'th is': 'this',
+        'fro m': 'from',
+        'fr om': 'from',
+        'whic h': 'which',
+        'whi ch': 'which',
+        'woul d': 'would',
+        'wou ld': 'would',
+        'shoul d': 'should',
+        'sho uld': 'should',
+        'coul d': 'could',
+        'co uld': 'could'
+    }
+    
+    for wrong, right in corrections.items():
+        text = text.replace(wrong, right)
+    
+    return text
 
 def process_image(filepath):
-    """Process an image and extract text using pytesseract"""
+    """Process an image and extract text - adapted from original working app.py"""
     image = cv2.imread(filepath)
     if image is None:
         raise ValueError("Error reading image")
@@ -121,56 +225,103 @@ def process_image(filepath):
         scale = max(300/width, 300/height)
         image = cv2.resize(image, None, fx=scale, fy=scale)
 
-    # Preprocess the image
-    processed_image = preprocess_image(image)
+    # Try multiple preprocessing methods
+    processed_images = []
+    processed_images.append(preprocess_image(image))
     
-    # Get text using pytesseract
-    try:
-        # Get detailed data including bounding boxes
-        data = pytesseract.image_to_data(processed_image, output_type=pytesseract.Output.DICT)
+    # Try with different contrast adjustments
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8))
+    enhanced = clahe.apply(gray)
+    processed_images.append(cv2.cvtColor(enhanced, cv2.COLOR_GRAY2BGR))
+
+    # Combine results from all processed images
+    all_results = []
+    for processed_image in processed_images:
+        temp_path = f"temp_processed_{os.path.basename(filepath)}"
+        cv2.imwrite(temp_path, processed_image)
+
+        # Try multiple PyTesseract configurations
+        for config in [
+            '--psm 6',  # Uniform block of text
+            '--psm 3',  # Fully automatic page segmentation
+            '--psm 4',  # Assume a single column of text
+            '--psm 11', # Sparse text
+            '--psm 12', # Sparse text with OSD
+        ]:
+            try:
+                # Get text using pytesseract
+                text = pytesseract.image_to_string(processed_image, config=config)
+                
+                # Get detailed data for bounding boxes
+                data = pytesseract.image_to_data(processed_image, config=config, output_type=pytesseract.Output.DICT)
+                
+                # Extract words and boxes
+                words = []
+                boxes = []
+                for i in range(len(data['text'])):
+                    word_text = data['text'][i].strip()
+                    conf = int(data['conf'][i])
+                    
+                    if word_text and conf > 30:
+                        words.append(word_text)
+                        x, y, w, h = data['left'][i], data['top'][i], data['width'][i], data['height'][i]
+                        box = [[x, y], [x+w, y], [x+w, y+h], [x, y+h]]
+                        boxes.append(box)
+                
+                if text.strip():
+                    all_results.append({
+                        'text': text,
+                        'words': words,
+                        'boxes': boxes,
+                        'config': config
+                    })
+                    
+            except Exception as e:
+                print(f"Error with OCR config {config}: {str(e)}")
+
+        os.remove(temp_path)
+
+    # Clean up and merge results
+    words = []
+    boxes = []
+    seen_texts = set()
+    
+    print("\n" + "="*50)
+    print(f"Processing image: {os.path.basename(filepath)}")
+    print("="*50)
+    
+    for result in all_results:
+        text = result['text'].strip()
+        # Remove special characters and normalize spaces
+        text = ' '.join(text.split())
+        text = text.replace('_', ' ')
+        text = text.replace('-', ' ')
         
-        # Extract text and bounding boxes
-        words = []
-        boxes = []
-        confidences = []
+        # Apply OCR error correction
+        text = correct_ocr_errors(text)
         
-        for i in range(len(data['text'])):
-            text = data['text'][i].strip()
-            conf = int(data['conf'][i])
-            
-            # Only include text with reasonable confidence
-            if text and conf > 30:
-                words.append(text)
-                x, y, w, h = data['left'][i], data['top'][i], data['width'][i], data['height'][i]
-                # Create box coordinates (top-left, top-right, bottom-right, bottom-left)
-                box = [[x, y], [x+w, y], [x+w, y+h], [x, y+h]]
-                boxes.append(box)
-                confidences.append(conf)
-        
-        # Join words with spaces
-        text = ' '.join(words)
-        text = ' '.join(text.split())  # Normalize spaces
-        
-        print(f"\nExtracted text from {os.path.basename(filepath)}:")
-        print("-" * 50)
-        print(text)
-        print("-" * 50)
-        
-        return {
-            'text': text.lower(),
-            'boxes': boxes,
-            'words': words
-        }
-        
-    except Exception as e:
-        print(f"Error in OCR processing: {str(e)}")
-        # Fallback to simple text extraction
-        text = pytesseract.image_to_string(processed_image)
-        return {
-            'text': text.lower(),
-            'boxes': [],
-            'words': text.split()
-        }
+        if text and text not in seen_texts:
+            seen_texts.add(text)
+            words.extend(result['words'])
+            boxes.extend(result['boxes'])
+            print(f"Extracted text: {text[:100]}...")
+
+    # Join words with spaces and clean up
+    text = ' '.join(words)
+    text = ' '.join(text.split())  # Normalize spaces
+    
+    print("\nFull extracted text:")
+    print("-"*50)
+    print(text[:1000] + "..." if len(text) > 1000 else text)
+    print(f"Total length: {len(text)} characters")
+    print("-"*50 + "\n")
+
+    return {
+        'text': text.lower(),
+        'boxes': boxes,
+        'words': words
+    }
 
 @app.route('/')
 def index():
@@ -302,9 +453,26 @@ def search():
             highlighted_path = os.path.join(app.config['UPLOAD_FOLDER'], highlighted_name)
             cv2.imwrite(highlighted_path, highlighted_image)
             
+            # Get legal analysis if available
+            legal_analysis = None
+            formatted_legal_analysis = None
+            
+            conn = sqlite3.connect('ocr_database.db')
+            c = conn.cursor()
+            c.execute('''SELECT legal_analysis FROM processed_images 
+                         WHERE filename = ? AND legal_analysis IS NOT NULL''', (match['filename'],))
+            legal_result = c.fetchone()
+            conn.close()
+            
+            if legal_result:
+                legal_analysis = json.loads(legal_result[0])
+                formatted_legal_analysis = legal_parser.format_legal_analysis(legal_analysis)
+            
             matching_images.append({
                 'filename': match['filename'],
-                'highlighted_image': highlighted_name
+                'highlighted_image': highlighted_name,
+                'legal_analysis': legal_analysis,
+                'formatted_legal_analysis': formatted_legal_analysis
             })
         
         if not matching_images:
@@ -323,6 +491,192 @@ def search():
 @app.route('/uploads/<filename>')
 def uploaded_file(filename):
     return send_from_directory(app.config['UPLOAD_FOLDER'], filename)
+
+@app.route('/analyze_legal', methods=['POST'])
+def analyze_legal_document():
+    """Analyze uploaded document for legal information"""
+    if 'file' not in request.files:
+        return jsonify({'error': 'No file part'}), 400
+    
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({'error': 'No selected file'}), 400
+    
+    if file:
+        filename = secure_filename(file.filename)
+        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        file.save(filepath)
+        
+        try:
+            # Process the image to extract text
+            result = process_image(filepath)
+            extracted_text = result['text']
+            
+            # Perform legal analysis
+            legal_analysis = legal_parser.extract_legal_analysis(extracted_text)
+            
+            # Format the analysis for display
+            formatted_analysis = legal_parser.format_legal_analysis(legal_analysis)
+            
+            # Store the legal analysis in database
+            conn = sqlite3.connect('ocr_database.db')
+            c = conn.cursor()
+            
+            # Add legal analysis column if it doesn't exist
+            try:
+                c.execute('ALTER TABLE processed_images ADD COLUMN legal_analysis TEXT')
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+            
+            file_hash = get_file_hash(filepath)
+            c.execute('''UPDATE processed_images 
+                         SET legal_analysis = ? 
+                         WHERE filename = ? AND file_hash = ?''',
+                     (json.dumps(legal_analysis), filename, file_hash))
+            
+            conn.commit()
+            conn.close()
+            
+            return jsonify({
+                'message': 'Legal document analyzed successfully',
+                'filename': filename,
+                'extracted_text': extracted_text,
+                'legal_analysis': legal_analysis,
+                'formatted_analysis': formatted_analysis
+            })
+            
+        except Exception as e:
+            return jsonify({'error': str(e)}), 500
+
+@app.route('/search_legal', methods=['POST'])
+def search_legal_documents():
+    """Search for legal documents by case type, sections, or legal terms"""
+    data = request.get_json()
+    search_type = data.get('search_type', 'all')  # 'case_type', 'sections', 'terms', 'all'
+    search_query = data.get('query', '').strip().lower()
+    
+    if not search_query:
+        return jsonify({'error': 'Please enter a search query'}), 400
+    
+    try:
+        conn = sqlite3.connect('ocr_database.db')
+        c = conn.cursor()
+        
+        # Get all documents with legal analysis
+        c.execute('''SELECT filename, text_data, legal_analysis FROM processed_images 
+                     WHERE legal_analysis IS NOT NULL''')
+        
+        matching_documents = []
+        
+        for filename, text_data, legal_analysis_json in c.fetchall():
+            if not legal_analysis_json:
+                continue
+                
+            legal_analysis = json.loads(legal_analysis_json)
+            text = text_data.lower()
+            
+            match_found = False
+            
+            if search_type == 'all' or search_type == 'case_type':
+                # Search in case type
+                if search_query in legal_analysis.get('case_information', {}).get('case_type', '').lower():
+                    match_found = True
+            
+            if search_type == 'all' or search_type == 'sections':
+                # Search in legal sections
+                for act, sections in legal_analysis.get('legal_sections', {}).items():
+                    if any(search_query in str(section).lower() for section in sections):
+                        match_found = True
+                        break
+            
+            if search_type == 'all' or search_type == 'terms':
+                # Search in key legal terms
+                if any(search_query in term.lower() for term in legal_analysis.get('key_legal_terms', [])):
+                    match_found = True
+            
+            if search_type == 'all':
+                # Search in full text
+                if search_query in text:
+                    match_found = True
+            
+            if match_found:
+                matching_documents.append({
+                    'filename': filename,
+                    'legal_analysis': legal_analysis,
+                    'formatted_analysis': legal_parser.format_legal_analysis(legal_analysis)
+                })
+        
+        conn.close()
+        
+        return jsonify({
+            'message': f'Found {len(matching_documents)} matching legal documents',
+            'results': matching_documents,
+            'search_type': search_type,
+            'query': search_query
+        })
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/legal_summary/<filename>')
+def get_legal_summary(filename):
+    """Get detailed legal summary for a specific document"""
+    try:
+        conn = sqlite3.connect('ocr_database.db')
+        c = conn.cursor()
+        
+        c.execute('''SELECT legal_analysis FROM processed_images 
+                     WHERE filename = ? AND legal_analysis IS NOT NULL''', (filename,))
+        
+        result = c.fetchone()
+        conn.close()
+        
+        if result:
+            legal_analysis = json.loads(result[0])
+            return jsonify({
+                'filename': filename,
+                'legal_analysis': legal_analysis,
+                'formatted_analysis': legal_parser.format_legal_analysis(legal_analysis)
+            })
+        else:
+            return jsonify({'error': 'Legal analysis not found for this document'}), 404
+            
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/reprocess/<filename>', methods=['POST'])
+def reprocess_document(filename):
+    """Force reprocessing of a document (clears cache and reprocesses)"""
+    try:
+        # Remove from cache
+        conn = sqlite3.connect('ocr_database.db')
+        c = conn.cursor()
+        c.execute('DELETE FROM processed_images WHERE filename = ?', (filename,))
+        conn.commit()
+        conn.close()
+        
+        # Find the file and reprocess
+        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        if not os.path.exists(filepath):
+            return jsonify({'error': 'File not found'}), 404
+        
+        # Process the image with new improved OCR
+        result = process_image(filepath)
+        
+        # Cache the new result
+        cache_result(filepath, result)
+        
+        # Store the results
+        images_data[filepath] = result
+        
+        return jsonify({
+            'message': f'Document {filename} reprocessed successfully',
+            'filename': filename,
+            'text_length': len(result['text'])
+        })
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
 
 def highlight_text(image, text_boxes, words, keyword):
     """Highlight matching text in image"""
@@ -343,3 +697,4 @@ if __name__ == '__main__':
     print("Starting OCR Application with PyTesseract...")
     print("Make sure Tesseract is installed on your system!")
     app.run(debug=True, host='0.0.0.0', port=5000)
+
