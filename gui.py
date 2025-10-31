@@ -561,11 +561,12 @@ class ImageSearchApp(QMainWindow):
                     temp_path = f"temp_processed_{os.path.basename(file_path)}"
                     cv2.imwrite(temp_path, processed_image)
 
-                    # Enhanced OCR configuration with multiple attempts
+                    # Enhanced OCR configuration with multiple attempts - using model config values
                     for config in [
-                        {'min_size': 5, 'width_ths': 0.8, 'height_ths': 0.8},
-                        {'min_size': 3, 'width_ths': 0.9, 'height_ths': 0.9},
-                        {'min_size': 7, 'width_ths': 0.7, 'height_ths': 0.7}
+                        {'min_size': 10, 'width_ths': 0.7, 'height_ths': 0.7},  # From model_config.json
+                        {'min_size': 5, 'width_ths': 0.8, 'height_ths': 0.8},   # More permissive
+                        {'min_size': 3, 'width_ths': 0.9, 'height_ths': 0.9},   # Very permissive
+                        {'min_size': 15, 'width_ths': 0.6, 'height_ths': 0.6}   # Less permissive for large text
                     ]:
                         try:
                             batch_results = self.reader.readtext(
@@ -594,6 +595,12 @@ class ImageSearchApp(QMainWindow):
                 
                 for result in all_results:
                     text = result[1].strip()
+                    confidence = result[2] if len(result) > 2 else 0.5
+                    
+                    # Only filter out very low confidence results
+                    if confidence < 0.1:
+                        continue
+                        
                     # Remove special characters and normalize spaces
                     text = ' '.join(text.split())
                     text = text.replace('_', ' ')
@@ -602,7 +609,8 @@ class ImageSearchApp(QMainWindow):
                     # Apply OCR error correction
                     text = self.correct_ocr_errors(text)
                     
-                    if text and text not in seen_texts:
+                    # More permissive text filtering - include more text
+                    if text and len(text) > 1 and text not in seen_texts:
                         seen_texts.add(text)
                         words.append(text)
                         boxes.append(result[0])
@@ -640,11 +648,19 @@ class ImageSearchApp(QMainWindow):
                 matching_images.append(image_path)
                 continue
                 
-            # Check individual words with fuzzy matching
+            # Check individual words with improved fuzzy matching
             for word in data['words']:
                 if self.similar(keyword, word.lower()) >= 0.5:
                     matching_images.append(image_path)
                     break
+            
+            # Additional fuzzy search in full text for better recall
+            if not matching_images or image_path not in matching_images:
+                words_in_text = data['text'].split()
+                for word in words_in_text:
+                    if self.similar(keyword, word) >= 0.6:
+                        matching_images.append(image_path)
+                        break
 
         if not matching_images:
             self.status_label.setText("No matching images found")

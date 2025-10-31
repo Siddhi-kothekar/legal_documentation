@@ -1,0 +1,47 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+logs/
+*.log
+
+# SQLite DBs and backups
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+
+# Uploads and generated images
+uploads/**
+static/uploads/**
+
+# Temp files
+*.tmp
+*.temp
+~$*
+
+# Python packaging
+build/
+dist/
+*.egg-info/
+
+# Local config
+model_config.json
+
+# Misc
+*.bak

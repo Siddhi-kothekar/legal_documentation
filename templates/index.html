@@ -210,8 +210,8 @@
                 loadingText.textContent = 'Processing document...';
                 statusDiv.innerHTML = '<div class="status-message">Processing document...</div>';
 
-                // Choose endpoint based on legal analysis checkbox
-                const endpoint = legalAnalysisCheckbox.checked ? '/analyze_legal' : '/upload';
+                // ALWAYS use upload endpoint - it returns classification data
+                const endpoint = '/upload';
                 
                 const response = await fetch(endpoint, {
                     method: 'POST',
@@ -220,13 +220,19 @@
 
                 const data = await response.json();
                 
+                // Debug: log received data
+                console.log('Received data:', data);
+                console.log('Document Type:', data.document_type);
+                console.log('Report Type:', data.report_type);
+                console.log('Incident Aspects:', data.incident_aspects);
+                console.log('Legal Terms:', data.legal_terms);
+                console.log('Applicable Provisions:', data.applicable_provisions);
+                
                 if (response.ok) {
                     statusDiv.innerHTML = `<div class="status-message">${data.message}</div>`;
                     
-                    // If legal analysis was performed, show the analysis
-                    if (legalAnalysisCheckbox.checked && data.legal_analysis) {
-                        displayLegalAnalysis(data.legal_analysis, data.formatted_analysis);
-                    }
+                    // Always display document classification information (similar to test_classification.py)
+                    displayDocumentClassification(data);
                     
                     fileInput.value = '';
                 } else {
@@ -303,6 +309,74 @@
             }
         });
 
+
+        // Helper function to display document classification (like test_classification.py)
+        function displayDocumentClassification(data) {
+            const resultsDiv = document.getElementById('results');
+            const classificationDiv = document.createElement('div');
+            classificationDiv.className = 'legal-analysis';
+            
+            console.log('Displaying classification for data:', data);
+            
+            let legalTermsStr = 'None';
+            if (data.legal_terms && data.legal_terms.length > 0) {
+                legalTermsStr = data.legal_terms.slice(0, 3).join(', ');
+            }
+            
+            let incidentAspectsStr = 'None';
+            if (data.incident_aspects && data.incident_aspects.length > 0) {
+                incidentAspectsStr = data.incident_aspects.join(', ');
+            }
+            
+            let actsStr = '';
+            if (data.applicable_provisions && data.applicable_provisions.acts && data.applicable_provisions.acts.length > 0) {
+                actsStr = data.applicable_provisions.acts.slice(0, 5).join(', ');
+            }
+            
+            let sectionsStr = '';
+            if (data.applicable_provisions && data.applicable_provisions.sections && data.applicable_provisions.sections.length > 0) {
+                sectionsStr = data.applicable_provisions.sections.slice(0, 5).join(', ');
+            }
+            
+            let articlesStr = '';
+            if (data.applicable_provisions && data.applicable_provisions.articles && data.applicable_provisions.articles.length > 0) {
+                articlesStr = data.applicable_provisions.articles.slice(0, 3).join(', ');
+            }
+            
+            classificationDiv.innerHTML = `
+                <h4 style="color: #00ff00; border-bottom: 2px solid #00ff00; padding-bottom: 10px; margin-bottom: 20px;">
+                    📄 Document Classification
+                </h4>
+                <div class="legal-info" style="margin: 15px 0;">
+                    <p style="font-size: 1.1em; margin: 5px 0;"><strong>Document Type:</strong> ${data.document_type || 'Not specified'}</p>
+                </div>
+                <div class="legal-info" style="margin: 15px 0;">
+                    <p style="font-size: 1.1em; margin: 5px 0;"><strong>Report Type:</strong> ${data.report_type || 'Not specified'}</p>
+                </div>
+                <div class="legal-info" style="margin: 15px 0;">
+                    <p style="font-size: 1.1em; margin: 5px 0;"><strong>Incident Aspects:</strong> ${incidentAspectsStr}</p>
+                </div>
+                <div class="legal-info" style="margin: 15px 0;">
+                    <p style="font-size: 1.1em; margin: 5px 0;"><strong>Legal Terms:</strong> ${legalTermsStr}</p>
+                </div>
+                ${actsStr ? `
+                <div class="legal-info" style="margin: 15px 0;">
+                    <p style="font-size: 1.1em; margin: 5px 0;"><strong>Applicable Acts:</strong> ${actsStr}</p>
+                </div>
+                ` : ''}
+                ${sectionsStr ? `
+                <div class="legal-info" style="margin: 15px 0;">
+                    <p style="font-size: 1.1em; margin: 5px 0;"><strong>Applicable Sections:</strong> ${sectionsStr}</p>
+                </div>
+                ` : ''}
+                ${articlesStr ? `
+                <div class="legal-info" style="margin: 15px 0;">
+                    <p style="font-size: 1.1em; margin: 5px 0;"><strong>Applicable Articles:</strong> ${articlesStr}</p>
+                </div>
+                ` : ''}
+            `;
+            resultsDiv.appendChild(classificationDiv);
+        }
 
         // Helper function to display legal analysis
         function displayLegalAnalysis(legalAnalysis, formattedAnalysis) {

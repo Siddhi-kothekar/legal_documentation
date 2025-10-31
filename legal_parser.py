@@ -80,6 +80,91 @@ class LegalDocumentParser:
             'Narcotic Drugs and Psychotropic Substances Act', 'Arms Act',
             'Motor Vehicles Act', 'Income Tax Act', 'Companies Act'
         ]
+        
+        # Incident report aspects and keywords - PRIORITIZED by specificity
+        self.incident_aspects = {
+            # High priority - specific terms first
+            'fire': ['fire accident', 'fire broke out', 'fire brigade', 'fire incident', 'gas cylinder explosion', 'burning', 'blaze', 'flame', 'fire damage', 'smoke', 'arson', 'fire'],
+            'vehicle_accident': ['bus accident', 'car accident', 'vehicle accident', 'truck accident', 'road accident', 'traffic accident', 'collision', 'crash on road'],
+            'fatal': ['fatal accident', 'killed', 'death', 'deceased', 'died', 'fatality', 'fatal', 'mortality'],
+            'property': ['property damage', 'damaged', 'destroyed', 'destruction', 'loss of property', 'property'],
+            'medical': ['burn injuries', 'injured', 'severe burn', 'medical', 'hospital', 'treatment', 'ambulance'],
+            'investigation': ['investigation', 'investigating', 'investigate', 'inquiry', 'examination', 'analysis'],
+            'incident': ['incident', 'occurrence', 'event', 'happening', 'situation'],
+            'agreement': ['agreement', 'contract', 'signature', 'signed', 'party', 'parties', 'terms'],
+            'legal': ['legal', 'law', 'legal document', 'legal matter', 'legal issue'],
+            'disclosure': ['disclosure', 'disclose', 'confidential', 'non-disclosure', 'nda', 'non disclosure']
+        }
+        
+        # Legal provisions, articles, and sections for different report types
+        self.report_legal_provisions = {
+            'fire': {
+                'acts': ['Fire Services Act', 'Building Safety Act', 'Insurance Act'],
+                'sections': ['Section 3 - Duty to Report Fire Incidents', 'Section 8 - Fire Safety Requirements', 
+                           'Section 304 IPC - Negligence (applicable if negligence caused fire)'],
+                'articles': ['Article 21 - Right to Life and Safety'],
+                'codes': ['Fire Safety Code', 'Building Safety Code']
+            },
+            'vehicle_accident': {
+                'acts': ['Motor Vehicles Act', 'Road Safety Act'],
+                'sections': ['Section 177 MV Act - General provision for punishment of offences', 
+                           'Section 184 MV Act - Dangerous driving', 
+                           'Section 279 IPC - Rash driving or riding on a public way',
+                           'Section 304A IPC - Causing death by negligence'],
+                'articles': ['Article 21 - Right to Life'],
+                'codes': ['Traffic Code', 'Vehicle Registration Code']
+            },
+            'fatal': {
+                'acts': ['Indian Penal Code', 'CrPC', 'Motor Vehicles Act'],
+                'sections': ['Section 302 IPC - Punishment for murder',
+                           'Section 304 IPC - Culpable homicide not amounting to murder',
+                           'Section 304A IPC - Causing death by negligence',
+                           'Section 174 CrPC - Police to enquire and report on death'],
+                'articles': ['Article 21 - Right to Life', 'Article 14 - Right to Equality'],
+                'codes': ['CrPC Section 176 - Inquiry by Magistrate', 'FIR under Section 154 CrPC']
+            },
+            'investigation': {
+                'acts': ['Criminal Procedure Code', 'Evidence Act'],
+                'sections': ['Section 154 CrPC - FIR registration',
+                           'Section 156 CrPC - Power to investigate',
+                           'Section 157 CrPC - Procedure for investigation',
+                           'Section 161 CrPC - Examination of witnesses',
+                           'Section 164 CrPC - Recording of confessions'],
+                'articles': ['Article 20 - Protection against self-incrimination'],
+                'codes': ['CrPC', 'Evidence Code']
+            },
+            'property': {
+                'acts': ['Indian Penal Code', 'Property Act', 'Insurance Act'],
+                'sections': ['Section 425 IPC - Mischief',
+                           'Section 427 IPC - Mischief causing damage',
+                           'Section 447 IPC - Criminal trespass'],
+                'articles': ['Article 300A - Right to Property'],
+                'codes': ['Insurance Code']
+            },
+            'agreement': {
+                'acts': ['Contract Act', 'Indian Contract Act'],
+                'sections': ['Section 10 - Essential elements of valid contract',
+                           'Section 2(h) - Definition of contract',
+                           'Section 13 - Consent defined'],
+                'articles': ['Commercial Law Provisions'],
+                'codes': ['Contract Code']
+            },
+            'disclosure': {
+                'acts': ['Contract Act', 'Information Security Act'],
+                'sections': ['Section 2(g) - Void agreements',
+                           'Section 13 - Valid consent required'],
+                'articles': ['Privacy Provisions', 'Commercial Confidentiality'],
+                'codes': ['Data Protection Code', 'Confidentiality Code']
+            },
+            'medical': {
+                'acts': ['Medical Council Act', 'Motor Vehicles Act'],
+                'sections': ['Section 304 IPC - Causing death by negligence',
+                           'Section 338 IPC - Causing grievous hurt by act endangering life',
+                           'Section 166A MV Act - Medical negligence'],
+                'articles': ['Article 21 - Right to Health and Life'],
+                'codes': ['Medical Ethics Code']
+            }
+        }
 
     def extract_case_information(self, text: str) -> Dict:
         """Extract case-related information from legal document text"""
@@ -297,6 +382,120 @@ class LegalDocumentParser:
             return descriptions[act][section]
         
         return f"Section {section} of {act.replace('_', ' ').title()}"
+    
+    def extract_incident_aspects(self, text: str) -> List[str]:
+        """Extract incident report aspects and categorize the document with improved accuracy"""
+        text_lower = text.lower()
+        detected_aspects = []
+        aspect_scores = {}
+        
+        # Scoring system for better accuracy
+        for aspect, keywords in self.incident_aspects.items():
+            score = 0
+            for keyword in keywords:
+                count = text_lower.count(keyword)
+                score += count
+            
+            # Include aspect if score > 0 and meets confidence threshold
+            if score > 0:
+                aspect_scores[aspect] = score
+        
+        # Sort by score and return aspects
+        detected_aspects = sorted(aspect_scores, key=aspect_scores.get, reverse=True)
+        
+        return detected_aspects
+    
+    def identify_report_type(self, text: str) -> str:
+        """Identify the type of report based on content"""
+        text_lower = text.lower()
+        
+        # Check for specific report types
+        if any(word in text_lower for word in ['fire incident', 'fire report', 'fire damage']):
+            return 'Fire Incident Report'
+        elif any(word in text_lower for word in ['investigation report', 'investigation', 'inquiry']):
+            return 'Investigation Report'
+        elif any(word in text_lower for word in ['accident report', 'vehicle accident', 'traffic accident']):
+            return 'Accident Report'
+        elif any(word in text_lower for word in ['fatal', 'fatality', 'death report']):
+            return 'Fatal Incident Report'
+        elif any(word in text_lower for word in ['property damage', 'damage report']):
+            return 'Property Damage Report'
+        elif any(word in text_lower for word in ['non-disclosure', 'nda', 'confidential']):
+            return 'Non-Disclosure Agreement'
+        elif any(word in text_lower for word in ['agreement', 'contract']):
+            return 'Agreement Document'
+        elif any(word in text_lower for word in ['legal', 'case', 'court']):
+            return 'Legal Document'
+        else:
+            return 'General Report'
+    
+    def extract_applicable_provisions(self, text: str, detected_aspects: List[str]) -> Dict:
+        """Extract applicable legal provisions based on detected aspects"""
+        provisions = {
+            'acts': [],
+            'sections': [],
+            'articles': [],
+            'codes': []
+        }
+        
+        # Check document text for mentioned acts, sections, articles
+        text_lower = text.lower()
+        
+        # Extract sections from text
+        section_patterns = [
+            r'Section\s+(\d+[A-Z]?)\s+of\s+([A-Za-z\s]+)',
+            r'Section\s+(\d+[A-Z]?)\s+(IPC|CrPC|CPC|MV\s+Act)',
+            r'([A-Za-z\s]+)\s+Section\s+(\d+[A-Z]?)'
+        ]
+        
+        for pattern in section_patterns:
+            matches = re.findall(pattern, text)
+            for match in matches:
+                if len(match) == 2:
+                    provisions['sections'].append(f"Section {match[0]} of {match[1]}")
+                elif len(match) >= 2:
+                    provisions['sections'].append(f"Section {match[-1]}")
+        
+        # Extract articles
+        article_patterns = [
+            r'Article\s+(\d+[A-Z]?)\s+of\s+([A-Za-z\s]+)',
+            r'Article\s+(\d+[A-Z]?)'
+        ]
+        
+        for pattern in article_patterns:
+            matches = re.findall(pattern, text)
+            for match in matches:
+                provisions['articles'].append(f"Article {match if isinstance(match, str) else match[0]}")
+        
+        # Get provisions based on detected aspects
+        for aspect in detected_aspects:
+            if aspect in self.report_legal_provisions:
+                aspect_provisions = self.report_legal_provisions[aspect]
+                provisions['acts'].extend(aspect_provisions['acts'])
+                provisions['sections'].extend(aspect_provisions['sections'])
+                provisions['articles'].extend(aspect_provisions['articles'])
+                provisions['codes'].extend(aspect_provisions['codes'])
+        
+        # Remove duplicates
+        for key in provisions:
+            provisions[key] = list(set(provisions[key]))
+        
+        return provisions
+    
+    def get_document_summary(self, text: str) -> Dict:
+        """Get comprehensive document summary with aspects"""
+        incident_aspects = self.extract_incident_aspects(text)
+        
+        summary = {
+            'document_type': self.identify_document_type(text),
+            'report_type': self.identify_report_type(text),
+            'incident_aspects': incident_aspects,
+            'legal_terms': self.extract_key_legal_terms(text),
+            'applicable_provisions': self.extract_applicable_provisions(text, incident_aspects),
+            'content_summary': self.extract_judgment_summary(text)
+        }
+        
+        return summary
 
     def format_legal_analysis(self, analysis: Dict) -> str:
         """Format legal analysis into a readable summary"""
@@ -305,7 +504,7 @@ class LegalDocumentParser:
         # Case Information
         case_info = analysis['case_information']
         if case_info['case_number']:
-            summary.append(f"📋 **Case Number:** {case_info['case_number']}")
+            summary.append(f"📋 Case Number: {case_info['case_number']}")
         if case_info['court_name']:
             summary.append(f"⚖️ **Court:** {case_info['court_name']}")
         if case_info['judge_name']:
@@ -321,14 +520,15 @@ class LegalDocumentParser:
                 summary.append(f"📚 **{act_name}:** {', '.join(sections)}")
         
         # Document Type
-        summary.append(f"📄 **Document Type:** {analysis['document_type']}")
+        summary.append(f"📄 Document Type: {analysis['document_type']}")
         
         # Key Legal Terms
         if analysis['key_legal_terms']:
-            summary.append(f"🔑 **Key Terms:** {', '.join(analysis['key_legal_terms'][:5])}")
+            summary.append(f"🔑 Key Terms: {', '.join(analysis['key_legal_terms'][:5])}")
         
         # Legal Issues
         if analysis['legal_issues']:
-            summary.append(f"❓ **Legal Issues:** {len(analysis['legal_issues'])} issues identified")
+            summary.append(f"❓ Legal Issues: {len(analysis['legal_issues'])} issues identified")
         
         return '\n'.join(summary)
+

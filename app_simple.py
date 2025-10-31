@@ -347,10 +347,33 @@ def upload_file():
             if cached_result:
                 print(f"Using cached result for {filename}")
                 images_data[filepath] = cached_result
-                return jsonify({
+                
+                # Get classification information from cached data
+                cached_text = cached_result.get('text', '')
+                doc_summary = legal_parser.get_document_summary(cached_text)
+                
+                # Debug output
+                print(f"Classification for {filename}:")
+                print(f"  Document Type: {doc_summary['document_type']}")
+                print(f"  Report Type: {doc_summary['report_type']}")
+                print(f"  Incident Aspects: {doc_summary['incident_aspects']}")
+                print(f"  Legal Terms: {doc_summary['legal_terms']}")
+                print(f"  Applicable Acts: {doc_summary['applicable_provisions'].get('acts', [])}")
+                print(f"  Applicable Sections: {doc_summary['applicable_provisions'].get('sections', [])}")
+                print(f"  Applicable Articles: {doc_summary['applicable_provisions'].get('articles', [])}")
+                
+                response_data = {
                     'message': 'Image processed successfully (from cache)',
-                    'filename': filename
-                })
+                    'filename': filename,
+                    'document_type': doc_summary['document_type'],
+                    'report_type': doc_summary['report_type'],
+                    'incident_aspects': doc_summary['incident_aspects'],
+                    'legal_terms': doc_summary['legal_terms'],
+                    'applicable_provisions': doc_summary['applicable_provisions']
+                }
+                print(f"Sending response: {response_data}")
+                
+                return jsonify(response_data)
             
             # Process the image if not cached
             result = process_image(filepath)
@@ -361,9 +384,17 @@ def upload_file():
             # Store the results
             images_data[filepath] = result
             
+            # Get classification information
+            doc_summary = legal_parser.get_document_summary(result['text'])
+            
             return jsonify({
                 'message': 'Image processed successfully',
-                'filename': filename
+                'filename': filename,
+                'document_type': doc_summary['document_type'],
+                'report_type': doc_summary['report_type'],
+                'incident_aspects': doc_summary['incident_aspects'],
+                'legal_terms': doc_summary['legal_terms'],
+                'applicable_provisions': doc_summary['applicable_provisions']
             })
         except Exception as e:
             return jsonify({'error': str(e)}), 500
@@ -518,6 +549,9 @@ def analyze_legal_document():
             # Format the analysis for display
             formatted_analysis = legal_parser.format_legal_analysis(legal_analysis)
             
+            # Get document classification
+            doc_summary = legal_parser.get_document_summary(extracted_text)
+            
             # Store the legal analysis in database
             conn = sqlite3.connect('ocr_database.db')
             c = conn.cursor()
@@ -542,7 +576,12 @@ def analyze_legal_document():
                 'filename': filename,
                 'extracted_text': extracted_text,
                 'legal_analysis': legal_analysis,
-                'formatted_analysis': formatted_analysis
+                'formatted_analysis': formatted_analysis,
+                'document_type': doc_summary['document_type'],
+                'report_type': doc_summary['report_type'],
+                'incident_aspects': doc_summary['incident_aspects'],
+                'legal_terms': doc_summary['legal_terms'],
+                'applicable_provisions': doc_summary['applicable_provisions']
             })
             
         except Exception as e:
@@ -673,6 +712,37 @@ def reprocess_document(filename):
             'message': f'Document {filename} reprocessed successfully',
             'filename': filename,
             'text_length': len(result['text'])
+        })
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/classify_document/<filename>', methods=['GET'])
+def classify_document(filename):
+    """Classify a document and extract its aspects"""
+    try:
+        # Get the text from database
+        conn = sqlite3.connect('ocr_database.db')
+        c = conn.cursor()
+        c.execute('SELECT text_data FROM processed_images WHERE filename = ?', (filename,))
+        result = c.fetchone()
+        conn.close()
+        
+        if not result:
+            return jsonify({'error': 'Document not found'}), 404
+        
+        text = result[0]
+        
+        # Get document summary
+        doc_summary = legal_parser.get_document_summary(text)
+        
+        return jsonify({
+            'filename': filename,
+            'document_type': doc_summary['document_type'],
+            'report_type': doc_summary['report_type'],
+            'incident_aspects': doc_summary['incident_aspects'],
+            'legal_terms': doc_summary['legal_terms'],
+            'applicable_provisions': doc_summary['applicable_provisions']
         })
         
     except Exception as e:

@@ -176,7 +176,7 @@ def remove_lines(image):
     return cv2.cvtColor(result, cv2.COLOR_GRAY2BGR)
 
 def preprocess_image(image):
-    """Enhanced image preprocessing"""
+    """Enhanced image preprocessing with improved accuracy"""
     # Convert to grayscale
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     
@@ -189,7 +189,7 @@ def preprocess_image(image):
     # Apply bilateral filter to preserve edges while reducing noise
     blurred = cv2.bilateralFilter(gray, 9, 75, 75)
     
-    # Apply multiple adaptive thresholding
+    # Apply multiple adaptive thresholding with better parameters
     thresh1 = cv2.adaptiveThreshold(blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
                                   cv2.THRESH_BINARY, 11, 2)
     thresh2 = cv2.adaptiveThreshold(blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
@@ -197,25 +197,25 @@ def preprocess_image(image):
     thresh3 = cv2.adaptiveThreshold(blurred, 255, cv2.ADAPTIVE_THRESH_MEAN_C, 
                                   cv2.THRESH_BINARY, 11, 2)
     
-    # Combine thresholded images
-    combined = cv2.bitwise_and(thresh1, thresh2)
-    combined = cv2.bitwise_and(combined, thresh3)
+    # Combine thresholded images with OR instead of AND for better text preservation
+    combined = cv2.bitwise_or(thresh1, thresh2)
+    combined = cv2.bitwise_or(combined, thresh3)
     
-    # Apply morphological operations
-    kernel = np.ones((2,2), np.uint8)
+    # Apply morphological operations with smaller kernel for better text preservation
+    kernel = np.ones((1,1), np.uint8)
     opening = cv2.morphologyEx(combined, cv2.MORPH_OPEN, kernel, iterations=1)
     closing = cv2.morphologyEx(opening, cv2.MORPH_CLOSE, kernel, iterations=1)
     
-    # Apply CLAHE
-    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8,8))
+    # Apply CLAHE with better parameters
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8))
     enhanced = clahe.apply(closing)
     
-    # Apply sharpening
-    kernel_sharp = np.array([[-1,-1,-1], [-1,9,-1], [-1,-1,-1]])
+    # Apply sharpening with reduced intensity
+    kernel_sharp = np.array([[-0.5,-0.5,-0.5], [-0.5,5,-0.5], [-0.5,-0.5,-0.5]])
     sharpened = cv2.filter2D(enhanced, -1, kernel_sharp)
     
-    # Apply noise reduction
-    denoised = cv2.fastNlMeansDenoising(sharpened)
+    # Apply noise reduction with better parameters
+    denoised = cv2.fastNlMeansDenoising(sharpened, h=10, templateWindowSize=7, searchWindowSize=21)
     
     return cv2.cvtColor(denoised, cv2.COLOR_GRAY2BGR)
 
@@ -346,11 +346,12 @@ def process_image(filepath):
         temp_path = f"temp_processed_{os.path.basename(filepath)}"
         cv2.imwrite(temp_path, processed_image)
 
-        # Enhanced OCR configuration with multiple attempts
+        # Enhanced OCR configuration with multiple attempts - using model config values
         for config in [
-            {'min_size': 5, 'width_ths': 0.8, 'height_ths': 0.8},
-            {'min_size': 3, 'width_ths': 0.9, 'height_ths': 0.9},
-            {'min_size': 7, 'width_ths': 0.7, 'height_ths': 0.7}
+            {'min_size': 10, 'width_ths': 0.7, 'height_ths': 0.7},  # From model_config.json
+            {'min_size': 5, 'width_ths': 0.8, 'height_ths': 0.8},   # More permissive
+            {'min_size': 3, 'width_ths': 0.9, 'height_ths': 0.9},   # Very permissive
+            {'min_size': 15, 'width_ths': 0.6, 'height_ths': 0.6}   # Less permissive for large text
         ]:
             try:
                 batch_results = reader.readtext(
@@ -383,6 +384,12 @@ def process_image(filepath):
     
     for result in all_results:
         text = result[1].strip()
+        confidence = result[2] if len(result) > 2 else 0.5
+        
+        # Only filter out very low confidence results
+        if confidence < 0.1:
+            continue
+            
         # Remove special characters and normalize spaces
         text = ' '.join(text.split())
         text = text.replace('_', ' ')
@@ -391,11 +398,12 @@ def process_image(filepath):
         # Apply OCR error correction
         text = correct_ocr_errors(text)
         
-        if text and text not in seen_texts:
+        # More permissive text filtering - include more text
+        if text and len(text) > 1 and text not in seen_texts:
             seen_texts.add(text)
             words.append(text)
             boxes.append(result[0])
-            print(f"Extracted text: {text}")
+            print(f"Extracted text: {text} (confidence: {confidence:.2f})")
 
     # Join words with spaces and clean up
     text = ' '.join(words)
@@ -458,18 +466,27 @@ def upload_file():
             return jsonify({'error': str(e)}), 500
 
 def is_keyword_match(keyword, word):
-    """Flexible match: substring (if keyword >=4 chars) or fuzzy (if similar length)."""
+    """Improved flexible matching with better accuracy"""
     keyword = keyword.lower().strip()
     word = word.lower().strip()
-    # Fuzzy only if word length is within 2 chars of keyword
-    if abs(len(keyword) - len(word)) <= 2:
+    
+    # Exact match
+    if keyword == word:
+        return True
+    
+    # Substring match for longer keywords (more permissive)
+    if len(keyword) >= 3 and keyword in word:
+        return True
+    
+    # Fuzzy match with improved thresholds
+    if abs(len(keyword) - len(word)) <= 3:  # More permissive length difference
         if len(keyword) <= 3:
-            return keyword == word or similar(keyword, word) >= 0.9
+            return similar(keyword, word) >= 0.8  # Slightly more permissive
         else:
-            return keyword in word or similar(keyword, word) >= 0.6
+            return similar(keyword, word) >= 0.5  # Much more permissive
     else:
-        # Only allow substring match if keyword is at least 4 chars
-        return len(keyword) >= 4 and keyword in word
+        # Allow substring match for shorter keywords too
+        return len(keyword) >= 2 and keyword in word
 
 # --- Helper for DB search ---
 def search_db_for_keyword(keyword):
@@ -483,14 +500,25 @@ def search_db_for_keyword(keyword):
         boxes = json.loads(boxes_json)
         words = json.loads(words_json)
         found = False
-        # Substring match in full text only if keyword is at least 4 chars
-        if len(keyword) >= 4 and keyword in text:
+        
+        # More permissive text search
+        if len(keyword) >= 2 and keyword in text:
             found = True
-        # Fuzzy match in words (only for similar length)
+        
+        # Improved word matching
         for word in words:
             if is_keyword_match(keyword, word):
                 found = True
                 break
+        
+        # Additional fuzzy search in full text for better recall
+        if not found and len(keyword) >= 3:
+            words_in_text = text.split()
+            for word in words_in_text:
+                if similar(keyword, word) >= 0.6:
+                    found = True
+                    break
+        
         if found:
             matches.append({
                 'filename': filename,
